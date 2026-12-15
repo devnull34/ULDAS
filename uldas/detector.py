@@ -18,7 +18,7 @@ from .openvino_backend import (OpenVINOWhisper, is_intel_image, is_openvino_devi
                                openvino_gpu_available, openvino_installed,
                                openvino_target)
 
-from uldas.cloud_backend import CloudDeferred, CloudWhisper
+from uldas.cloud_backend import CloudDeferred, CloudWhisper, effective_cloud_fallback
 from uldas.config import Config
 from uldas.constants import (
     LANGUAGE_CODES, EXTERNAL_SUBTITLE_EXTENSIONS, MP4_EXTENSIONS,
@@ -265,7 +265,7 @@ class MKVLanguageDetector:
 
     def _load_whisper(self, device, compute_type, cpu_threads):
         if device == "cloud":
-            fb = str(getattr(self.config, "cloud_fallback", "defer")).lower()
+            fb = effective_cloud_fallback(self.config)
             loader = (lambda: self._load_whisper("auto", compute_type, cpu_threads)) if fb == "local" else None
             try:
                 model = CloudWhisper(self.config, ffmpeg=find_executable("ffmpeg"), local_loader=loader)

@@ -311,6 +311,16 @@ class LocalFallbackTests(unittest.TestCase):
         self.assertAlmostEqual(result[1], 0.94, places=2)
         self.assertEqual(model.stats.get("local_fallbacks", 0), 1)
 
+    def test_cloud_providers_env_override(self):
+        cfg = _config(self.tmp, cloud_providers=["groq"], cloud_fallback="defer")
+        env = {"CLOUD_PROVIDERS": "cloudflare, gemini, groq", "CLOUD_FALLBACK": "local",
+               "GROQ_API_KEY": "g", "CLOUDFLARE_API_TOKEN": "t",
+               "CLOUDFLARE_ACCOUNT_ID": "a", "GEMINI_API_KEY": "k"}
+        with mock.patch.dict(os.environ, env):
+            cw = cb.CloudWhisper(cfg, ffmpeg="ffmpeg", local_loader=lambda: FakeLocal())
+            self.assertEqual([p.name for p in cw.providers], ["cloudflare", "gemini", "gemini", "groq"])
+            self.assertEqual(cb.effective_cloud_fallback(cfg), "local")
+
 
 if __name__ == "__main__":
     unittest.main()

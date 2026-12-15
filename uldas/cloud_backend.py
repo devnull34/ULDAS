@@ -543,6 +543,13 @@ class KiaSubgenProvider(_Provider):
                 "kind": "speech" if lang != NON_SPEECH else "non-speech"}
 
 
+def effective_cloud_fallback(config) -> str:
+    env_fb = os.environ.get("CLOUD_FALLBACK", "").strip().lower()
+    if env_fb in ("defer", "kia", "local"):
+        return env_fb
+    return str(getattr(config, "cloud_fallback", "defer")).lower()
+
+
 # ── Backend ──────────────────────────────────────────────────────────────
 class CloudWhisper:
     """Drop-in replacement for a Whisper model that asks cloud APIs."""
@@ -588,10 +595,13 @@ class CloudWhisper:
     def _build(self) -> List[_Provider]:
         c = self.config
         timeout = float(getattr(c, "cloud_timeout_seconds", 60))
-        order = list(getattr(c, "cloud_providers", None)
-                     or ["groq", "cloudflare", "gemini"])
-        if (str(getattr(c, "cloud_fallback", "defer")).lower() == "kia"
-                and "kia" not in order):
+        env_order = os.environ.get("CLOUD_PROVIDERS", "").strip()
+        if env_order:
+            order = [p.strip().lower() for p in env_order.split(",") if p.strip()]
+        else:
+            order = list(getattr(c, "cloud_providers", None)
+                         or ["groq", "cloudflare", "gemini"])
+        if effective_cloud_fallback(c) == "kia" and "kia" not in order:
             order.append("kia")
         out: List[_Provider] = []
         for name in order:
@@ -615,7 +625,7 @@ class CloudWhisper:
     # ── state ────────────────────────────────────────────────────────────
     def exhausted(self) -> bool:
         """True when no provider can take even a 10 s window right now."""
-        if self._local_loader is not None and str(getattr(self.config, "cloud_fallback", "defer")).lower() == "local":
+        if self._local_loader is not None and effective_cloud_fallback(self.config) == "local":
             return False
         for p in self.providers:
             if p.name in self._disabled or not p.available():
@@ -703,8 +713,7 @@ class CloudWhisper:
             if top >= self.arbiter_below or len(opinions) >= self.max_opinions:
                 break
         if not opinions:
-            if (self._local_loader is not None
-                    and str(getattr(self.config, "cloud_fallback", "defer")).lower() == "local"):
+            if self._local_loader is not None and effective_cloud_fallback(self.config) == "local":
                 return self._identify_local(audio, digest)
             self._deferred = True
             self.stats["deferred"] += 1
