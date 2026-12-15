@@ -46,7 +46,6 @@ SAMPLE_LID_WINDOWS = 3
 FULL_TRACK_LID_WINDOWS = 6
 
 
-
 def _max_windows(whisper_model, attr: str, default: int) -> int:
     """Backends that bill per call (cloud) ask for fewer LID windows."""
     return int(getattr(whisper_model, attr, default) or default)

@@ -118,6 +118,17 @@ class CloudWhisperTests(unittest.TestCase):
         self.assertFalse(ok)
         self.assertIn("cooling", why)
 
+    def test_rpm_capped_provider_cascades_without_sleeping(self):
+        budget = {"groq": {"rpm": 1, "rpd": 0, "audio_s_hour": 0, "audio_s_day": 0}}
+        a = FakeProvider("groq", [_speech("en", 0.95)])
+        b = FakeProvider("cloudflare", [_speech("en", 0.95)])
+        m = self._model([a, b], cloud_budget=budget, cloud_max_rpm_wait_s=30)
+        m.detect_language(audio=_audio(1))
+        with mock.patch.object(cb.time, "sleep") as slept:
+            m.detect_language(audio=_audio(2))
+        slept.assert_not_called()
+        self.assertEqual((a.calls, b.calls), (1, 1))
+
     def test_daily_quota_429_blocks_provider_for_the_day(self):
         a = FakeProvider("groq", [cb._RateLimited(-1)])
         b = FakeProvider("cloudflare", [_speech("en", 0.95)])

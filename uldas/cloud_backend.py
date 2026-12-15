@@ -55,6 +55,11 @@ CACHE_VERSION = "v1"
 # Whisper's language ID answers Latin for music; audio.py treats it as
 # non-speech.  Providers report music / singing / empty transcripts with it.
 NON_SPEECH = "la"
+# Benchmarked order: groq (~0.6 s) → cloudflare (~2 s, no burst cap)
+# → gemini (~6 s); then the configured fallback (local OpenVINO / kia / defer).
+DEFAULT_PROVIDERS = ("groq", "cloudflare", "gemini")
+DEFAULT_GEMINI_MODELS = ("gemini-3.5-flash-lite", "gemini-3.8-flash")
+_TEXT_CACHE_MAX = 256
 
 # Whisper language names (as returned by OpenAI-style verbose_json) → codes.
 WHISPER_LANGUAGES = {
@@ -401,17 +406,15 @@ class GroqProvider(_Provider):
         j = resp.json()
         text = (j.get("text") or "").strip()
         lang = to_whisper_code(j.get("language"))
-        segs = j.get("segments") or []
-        dur = sum(max(0.01, s.get("end", 0) - s.get("start", 0)) for s in segs)
-        if segs and dur > 0:
-            lp = sum(s.get("avg_logprob", -1.0)
-                     * max(0.01, s.get("end", 0) - s.get("start", 0))
-                     for s in segs) / dur
-            ns = sum(s.get("no_speech_prob", 0.0)
-                     * max(0.01, s.get("end", 0) - s.get("start", 0))
-                     for s in segs) / dur
-        else:
-            lp, ns = -1.0, 0.5
+        lp, ns = -1.0, 0.5
+        dur = lp_sum = ns_sum = 0.0
+        for seg in j.get("segments") or []:
+            w = max(0.01, seg.get("end", 0) - seg.get("start", 0))
+            dur += w
+            lp_sum += seg.get("avg_logprob", -1.0) * w
+            ns_sum += seg.get("no_speech_prob", 0.0) * w
+        if dur > 0:
+            lp, ns = lp_sum / dur, ns_sum / dur
         p_audio = max(0.0, min(1.0, math.exp(lp) * (1 - ns)))
         if not lang or _non_speech_text(text) or ns > 0.8:
             return {"language": NON_SPEECH, "probs": {NON_SPEECH: 0.9},
@@ -573,11 +576,13 @@ class CloudWhisper:
             getattr(config, "cloud_budget", None) or {})
         self.cache = ResultCache(
             getattr(config, "cloud_cache_path", "config/cloud_cache.sqlite"))
+        self.fallback = effective_cloud_fallback(config)
         self.providers = providers if providers is not None else self._build()
         self._disabled: set = set()
         self._texts: Dict[str, dict] = {}
         self._deferred = False
         self._local_loader = local_loader
+        self._use_local = local_loader is not None and self.fallback == "local"
         self._local_model = None
         self._local_lock = threading.Lock()
         self.stats = {"calls": 0, "cache_hits": 0, "deferred": 0, "local_fallbacks": 0}
@@ -599,9 +604,8 @@ class CloudWhisper:
         if env_order:
             order = [p.strip().lower() for p in env_order.split(",") if p.strip()]
         else:
-            order = list(getattr(c, "cloud_providers", None)
-                         or ["groq", "cloudflare", "gemini"])
-        if effective_cloud_fallback(c) == "kia" and "kia" not in order:
+            order = list(getattr(c, "cloud_providers", None) or DEFAULT_PROVIDERS)
+        if self.fallback == "kia" and "kia" not in order:
             order.append("kia")
         out: List[_Provider] = []
         for name in order:
@@ -614,7 +618,7 @@ class CloudWhisper:
                             "@cf/openai/whisper-large-v3-turbo"), timeout))
             elif name == "gemini":
                 for m in (getattr(c, "cloud_gemini_models", None)
-                          or ["gemini-3.5-flash-lite", "gemini-3.8-flash"]):
+                          or DEFAULT_GEMINI_MODELS):
                     out.append(GeminiProvider(m, timeout))
             elif name == "kia":
                 out.append(KiaSubgenProvider(getattr(c, "cloud_kia_url", ""), timeout))
@@ -623,12 +627,15 @@ class CloudWhisper:
         return out
 
     # ── state ────────────────────────────────────────────────────────────
+    def _usable(self, prov: _Provider) -> bool:
+        return prov.name not in self._disabled and prov.available()
+
     def exhausted(self) -> bool:
         """True when no provider can take even a 10 s window right now."""
-        if self._local_loader is not None and effective_cloud_fallback(self.config) == "local":
+        if self._use_local:
             return False
         for p in self.providers:
-            if p.name in self._disabled or not p.available():
+            if not self._usable(p):
                 continue
             ok, wait, _ = self.ledger.check(p.name, 10.0)
             if ok and wait <= self.max_rpm_wait:
@@ -637,7 +644,11 @@ class CloudWhisper:
 
     # ── the cascade ──────────────────────────────────────────────────────
     def _ask(self, prov: _Provider, audio: np.ndarray, digest: str,
-             audio_s: float, encoded: Dict[str, bytes]) -> Optional[dict]:
+             audio_s: float, encoded: Dict[str, bytes],
+             throttled: Optional[list] = None) -> Optional[dict]:
+        """One provider's answer, or None.  An RPM-capped provider is parked
+        in ``throttled`` (when given) instead of sleeping, so the cascade
+        moves straight on to the next provider."""
         key = f"{digest}:{prov.name}:{prov.model}:{CACHE_VERSION}"
         hit = self.cache.get(key)
         if hit is not None:
@@ -653,6 +664,9 @@ class CloudWhisper:
             if wait > self.max_rpm_wait:
                 if self.show:
                     logger.info("cloud: skip %s (rpm, %.0fs wait)", prov.name, wait)
+                return None
+            if throttled is not None:
+                throttled.append((wait, len(throttled), prov))
                 return None
             time.sleep(wait)
         if prov.fmt not in encoded:
@@ -686,23 +700,32 @@ class CloudWhisper:
         self.cache.put(key, prov.name, prov.model, res)
         return res
 
+    def _remember(self, digest: str, out: dict) -> dict:
+        self._texts[digest] = out
+        if len(self._texts) > _TEXT_CACHE_MAX:
+            self._texts.pop(next(iter(self._texts)))
+        return out
+
     def _identify(self, audio: np.ndarray) -> dict:
         audio = np.asarray(audio, dtype=np.float32)
         digest = audio_hash(audio)
-        if digest in self._texts:
-            return self._texts[digest]
+        hit = self._texts.get(digest)
+        if hit is not None:
+            return hit
         audio_s = len(audio) / SAMPLE_RATE
         encoded: Dict[str, bytes] = {}
         opinions: List[dict] = []
-        tried_names: set = set()
-        for prov in self.providers:
-            if (prov.name in self._disabled or not prov.available()
-                    or (prov.name in tried_names and opinions)):
-                continue
-            res = self._ask(prov, audio, digest, audio_s, encoded)
+        answered: set = set()
+        throttled: list = []
+
+        def consult(prov: _Provider, park: Optional[list]) -> bool:
+            """Ask ``prov``; True once the verdict is settled."""
+            if prov.name in answered:       # one opinion per provider family
+                return False
+            res = self._ask(prov, audio, digest, audio_s, encoded, park)
             if res is None:
-                continue
-            tried_names.add(prov.name)
+                return False
+            answered.add(prov.name)
             opinions.append(res)
             top = max(res["probs"].values())
             if self.show:
@@ -710,10 +733,16 @@ class CloudWhisper:
                             res["language"], top,
                             " [cache]" if res.get("cached") else "",
                             res.get("kind"))
-            if top >= self.arbiter_below or len(opinions) >= self.max_opinions:
-                break
+            return top >= self.arbiter_below or len(opinions) >= self.max_opinions
+
+        # Pass 1 never sleeps: RPM-capped providers are parked.  Pass 2 waits
+        # on them (shortest first) only if the verdict is still open.
+        if not any(consult(p, throttled) for p in self.providers if self._usable(p)):
+            for _, _, prov in sorted(throttled, key=lambda t: t[:2]):
+                if self._usable(prov) and consult(prov, None):
+                    break
         if not opinions:
-            if self._local_loader is not None and effective_cloud_fallback(self.config) == "local":
+            if self._use_local:
                 return self._identify_local(audio, digest)
             self._deferred = True
             self.stats["deferred"] += 1
@@ -725,12 +754,9 @@ class CloudWhisper:
                 merged[lang] = merged.get(lang, 0.0) + p / len(opinions)
         lang = max(merged.items(), key=lambda kv: kv[1])[0]
         text = next((o["text"] for o in opinions if o.get("text")), "")
-        out = {"language": lang, "probs": merged, "text": text,
-               "providers": [o["provider"] for o in opinions]}
-        self._texts[digest] = out
-        if len(self._texts) > 256:
-            self._texts.pop(next(iter(self._texts)))
-        return out
+        return self._remember(digest, {
+            "language": lang, "probs": merged, "text": text,
+            "providers": [o["provider"] for o in opinions]})
 
     def _identify_local(self, audio: np.ndarray, digest: str) -> dict:
         with self._local_lock:
@@ -742,8 +768,8 @@ class CloudWhisper:
         segs, _ = self._local_model.transcribe(audio, language=lang)
         text = " ".join(getattr(s, "text", "") for s in segs).strip()
         self.stats["local_fallbacks"] += 1
-        self._texts[digest] = {"language": lang, "probs": probs, "text": text, "providers": ["local"]}
-        return self._texts[digest]
+        return self._remember(digest, {"language": lang, "probs": probs,
+                                       "text": text, "providers": ["local"]})
 
     # ── Whisper-model interface ──────────────────────────────────────────
     def detect_language(self, audio: Optional[np.ndarray] = None, features=None, **_):
