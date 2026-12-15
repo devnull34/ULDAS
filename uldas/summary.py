@@ -89,6 +89,10 @@ def print_detailed_summary(
             actions.append(f"{RED}track{idx}: failed{RESET}")
             has_fail = True
 
+        for idx in sorted(r.get("deferred_tracks", [])):
+            # Cloud quota spent / provider down: retried on the next run.
+            actions.append(f"{YELLOW}track{idx}: deferred (cloud quota){RESET}")
+
         if actions:
             print(f"{name}: {', '.join(actions)}")
             acted += 1

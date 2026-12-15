@@ -144,9 +144,9 @@ def _build_parser() -> argparse.ArgumentParser:
                    help="Maximum speech duration in seconds for VAD (config: vad_max_speech_duration_s)")
 
     # ── Device / compute ─────────────────────────────────────────────────
-    p.add_argument("--device", choices=["auto", "cpu", "cuda", "openvino"],
-                   help="Device for Whisper inference; cuda = NVIDIA GPU (regular image), "
-                        "openvino = Intel GPU (:intel image only) (config: device)")
+    p.add_argument("--device", choices=["auto", "cpu", "cuda", "openvino", "cloud"],
+                   help="Device for Whisper inference; cuda = NVIDIA GPU, openvino = Intel GPU, "
+                        "cloud = free cloud Whisper APIs (config: device)")
     p.add_argument("--compute-type",
                    choices=["auto", "int8", "int8_float16", "int16", "float16", "float32"],
                    help="Compute type for Whisper inference (config: compute_type)")
@@ -845,6 +845,7 @@ def _run_processing(config_path: str = "config/config.yml",
         ProcessingTracker.save_failed_files_json(
             "config", all_video_results, all_ext_sub_results,
             replace=not (fast_path_used or cancelled))
+        ProcessingTracker.save_deferred_files_json("config", all_video_results)
 
     runtime = time.time() - start
     print_detailed_summary(all_video_results, all_ext_sub_results,

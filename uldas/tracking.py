@@ -1014,6 +1014,46 @@ class ProcessingTracker:
             return []
 
     @staticmethod
+    def save_deferred_files_json(config_dir: str, video_results: list) -> None:
+        """Record tracks deferred by the cloud backend (quota spent or no
+        provider reachable).  They are not tracked as processed, so the
+        next run retries them; this file only makes the backlog visible.
+        Files processed this run without deferral are dropped from it."""
+        path = Path(config_dir) / "deferred_files.json"
+        deferred: Dict = {}
+        if path.exists():
+            try:
+                with open(path, "r", encoding="utf-8") as fh:
+                    data = json.load(fh)
+                if isinstance(data, dict):
+                    deferred = data
+            except (json.JSONDecodeError, IOError):
+                deferred = {}
+        for r in video_results:
+            if r.get("skipped_due_to_tracking"):
+                continue
+            key = r.get("original_file", "")
+            if r.get("deferred_tracks"):
+                deferred[key] = {
+                    "filename": Path(key).name,
+                    "deferred_date": time.time(),
+                    "deferred_tracks": r["deferred_tracks"],
+                    "reason": "cloud_quota",
+                }
+            else:
+                deferred.pop(key, None)
+        if not deferred and not path.exists():
+            return
+        try:
+            Path(config_dir).mkdir(exist_ok=True)
+            tmp = path.with_suffix(".json.tmp")
+            with open(tmp, "w", encoding="utf-8") as fh:
+                json.dump(deferred, fh, indent=2, default=_json_default)
+            os.replace(tmp, path)
+        except (IOError, TypeError, ValueError) as exc:
+            logger.warning("Could not save deferred_files.json: %s", exc)
+
+    @staticmethod
     def save_failed_files_json(
         config_dir: str,
         video_results: list,

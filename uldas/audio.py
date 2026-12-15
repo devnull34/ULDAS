@@ -15,6 +15,7 @@ from uldas.utils import (
     is_likely_hallucination,
 )
 from uldas.constants import LANGUAGE_CODES
+from uldas.cloud_backend import CloudDeferred
 
 logger = logging.getLogger(__name__)
 
@@ -43,6 +44,13 @@ POOLED_ACCEPT = 0.75
 # spread over the speech of the whole track in the fallback.
 SAMPLE_LID_WINDOWS = 3
 FULL_TRACK_LID_WINDOWS = 6
+
+
+
+def _max_windows(whisper_model, attr: str, default: int) -> int:
+    """Backends that bill per call (cloud) ask for fewer LID windows."""
+    return int(getattr(whisper_model, attr, default) or default)
+
 
 # Returned when there is speech but no confident language: the track
 # is left as 'und'.
@@ -435,7 +443,9 @@ def analyse_sample(whisper_model, audio_path: Path, config,
 
     speech = _speech_audio(audio, chunks, config)
     try:
-        windows = _identify_windows(whisper_model, speech, SAMPLE_LID_WINDOWS)
+        windows = _identify_windows(
+            whisper_model, speech,
+            _max_windows(whisper_model, "max_sample_windows", SAMPLE_LID_WINDOWS))
         if not windows:
             return result
         probs = _merge_probs(windows)
@@ -443,6 +453,8 @@ def analyse_sample(whisper_model, audio_path: Path, config,
         text = None
         if language not in NON_SPEECH_LANGUAGES:
             text = _transcribe_text(whisper_model, speech, language, config, label)
+    except CloudDeferred:
+        raise
     except Exception as exc:
         logger.error("Language analysis failed (%s): %s", label, exc)
         return result
@@ -499,8 +511,13 @@ def analyse_full_track(whisper_model, audio_path: Path, config,
     speech = _speech_audio(audio, chunks, config)
     del audio
     try:
-        windows = _identify_windows(whisper_model, speech,
-                                    FULL_TRACK_LID_WINDOWS, spread=True)
+        windows = _identify_windows(
+            whisper_model, speech,
+            _max_windows(whisper_model, "max_full_track_windows",
+                         FULL_TRACK_LID_WINDOWS),
+            spread=True)
+    except CloudDeferred:
+        raise
     except Exception as exc:
         logger.error("Full-track language analysis failed: %s", exc)
         return result

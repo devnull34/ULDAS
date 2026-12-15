@@ -234,6 +234,19 @@ With the default `device: auto`, ULDAS picks CUDA first, then an Intel GPU, then
 
 **Building it yourself:** `docker build -f Dockerfile.intel -t uldas:intel .`
 
+### Cloud (no GPU)
+
+`device: cloud` runs no local Whisper model. Sampling and Silero VAD still run locally on the CPU; only ~30 s of speech-only audio per sample (16 kHz mono Opus, ~100 KB) is sent to free cloud Whisper APIs. Use the plain image and do not map any GPU.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `cloud_providers` | `[groq, cloudflare, gemini]` | Cascade order. A provider answer below `cloud_arbiter_below` (0.75) gets a second opinion from the next one |
+| `cloud_fallback` | `defer` | When every provider is out of quota or unreachable: `defer` leaves the track for the next run; `kia` also tries a subgen/whisper-asr-webservice `/detect-language` at `cloud_kia_url` |
+| `cloud_budget` | `{}` | Per-provider overrides of `rpm`, `rpd`, `audio_s_hour`, `audio_s_day`, `min_bill_s` (conservative free-tier defaults built in) |
+| `cloud_cache_path` / `cloud_budget_path` | `config/cloud_cache.sqlite` / `config/cloud_budget.json` | Answer cache (keyed by audio hash) and persistent usage ledger |
+
+API keys are read from environment variables only: `GROQ_API_KEY`, `CLOUDFLARE_API_TOKEN` + `CLOUDFLARE_ACCOUNT_ID`, `GEMINI_API_KEY`. Deferred tracks are not marked processed, show as `deferred (cloud quota)` in the summary, and are listed in `config/deferred_files.json` until a later run labels them.
+
 ***
 
 <a id="configuration"></a>

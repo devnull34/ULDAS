@@ -18,6 +18,7 @@ from .openvino_backend import (OpenVINOWhisper, is_intel_image, is_openvino_devi
                                openvino_gpu_available, openvino_installed,
                                openvino_target)
 
+from uldas.cloud_backend import CloudDeferred, CloudWhisper
 from uldas.config import Config
 from uldas.constants import (
     LANGUAGE_CODES, EXTERNAL_SUBTITLE_EXTENSIONS, MP4_EXTENSIONS,
@@ -263,6 +264,16 @@ class MKVLanguageDetector:
             stop.set()
 
     def _load_whisper(self, device, compute_type, cpu_threads):
+        if device == "cloud":
+            # No local inference at all: cloud APIs answer, local CPU only
+            # runs ffmpeg + Silero VAD.  Never falls back to a local model.
+            model = CloudWhisper(self.config, ffmpeg=find_executable("ffmpeg"))
+            msg = f"Whisper language ID via {model.description}"
+            if self.config.show_details:
+                logger.info(msg)
+            else:
+                print(msg, flush=True)
+            return model
         # Requested setup first; on a GPU failure try CUDA int8 (works on
         # cards without float16 support) before falling back to CPU int8.
         if is_openvino_device(device):
@@ -422,6 +433,8 @@ class MKVLanguageDetector:
         return "cpu"
 
     def _determine_compute_type(self, device):
+        if device == "cloud":
+            return "n/a"
         if self.config.compute_type != "auto":
             return self.config.compute_type
         if is_openvino_device(device):
@@ -1432,6 +1445,7 @@ class MKVLanguageDetector:
             "processed_tracks": [],
             "failed_tracks": [],
             "inconclusive_tracks": [],
+            "deferred_tracks": [],
             "errors": [],
             "subtitle_results": None,
             "external_subtitle_results": None,
@@ -1576,8 +1590,15 @@ class MKVLanguageDetector:
                 audio_ok = True
             else:
                 failures = False
+                deferred = False
+                is_exhausted = getattr(self.whisper_model, "exhausted", None)
                 for tidx, _, sidx, cur_lang in tracks:
                     _flush_all_logs()
+                    if callable(is_exhausted) and is_exhausted():
+                        # Cloud budget spent: skip extraction, retry next run.
+                        results["deferred_tracks"].append(tidx)
+                        deferred = True
+                        continue
                     try:
                         code = self.detect_language_with_retries(mkv_path, tidx, sidx)
                         if not code:
@@ -1601,11 +1622,17 @@ class MKVLanguageDetector:
                         else:
                             results["failed_tracks"].append(tidx)
                             failures = True
+                    except CloudDeferred as exc:
+                        logger.warning("Track %d deferred: %s", tidx, exc)
+                        results["deferred_tracks"].append(tidx)
+                        deferred = True
                     except Exception as exc:
                         logger.error("Error on track %d: %s", tidx, exc)
                         results["failed_tracks"].append(tidx)
                         failures = True
-                audio_ok = not failures
+                # A deferred track leaves audio unfinished, so the tracker
+                # does not mark it processed and the next run retries it.
+                audio_ok = not failures and not deferred
         else:
             audio_ok = True
 
@@ -1678,6 +1705,8 @@ class MKVLanguageDetector:
                         flags.append("silent_content")
                 if results["inconclusive_tracks"]:
                     flags.append("inconclusive")
+                if results["deferred_tracks"]:
+                    flags.append("deferred_quota")
                 subtitle_count = 0
                 sub_res = results.get("subtitle_results")
                 if sub_res and sub_res.get("processed_subtitle_tracks"):

@@ -78,6 +78,24 @@ class Config:
         self.compute_type: str = "auto"
         self.cpu_threads: int = 0
 
+        # ── Cloud backend (device: cloud) ────────────────────────────────
+        # API keys are read from the environment only, never from here.
+        self.cloud_providers: list[str] = ["groq", "cloudflare", "gemini"]
+        self.cloud_fallback: str = "defer"        # defer | kia
+        self.cloud_kia_url: str = ""
+        self.cloud_groq_model: str = "whisper-large-v3-turbo"
+        self.cloud_cloudflare_model: str = "@cf/openai/whisper-large-v3-turbo"
+        self.cloud_gemini_models: list[str] = ["gemini-3.5-flash-lite",
+                                               "gemini-3.8-flash"]
+        self.cloud_arbiter_below: float = 0.75
+        self.cloud_max_opinions: int = 2
+        self.cloud_max_rpm_wait_s: float = 30
+        self.cloud_timeout_seconds: int = 60
+        self.cloud_audio_bitrate: str = "24k"
+        self.cloud_budget: dict = {}              # {provider: {rpm, rpd, audio_s_day, …}}
+        self.cloud_budget_path: str = "config/cloud_budget.json"
+        self.cloud_cache_path: str = "config/cloud_cache.sqlite"
+
         # ── Confidence ───────────────────────────────────────────────────
         self.confidence_threshold: float = 0.9
         self.reprocess_all: bool = False
@@ -168,6 +186,11 @@ class Config:
             "device": "auto",
             "compute_type": "auto",
             "cpu_threads": 0,
+            "cloud_providers": ["groq", "cloudflare", "gemini"],
+            "cloud_fallback": "defer",
+            "cloud_kia_url": "",
+            "cloud_arbiter_below": 0.75,
+            "cloud_budget": {},
             "confidence_threshold": 0.9,
             "reprocess_all": False,
             "process_subtitles": True,
