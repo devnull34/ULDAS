@@ -175,7 +175,7 @@ class ParsingTests(unittest.TestCase):
         self.assertIsNone(cb.to_whisper_code("none"))
 
     def test_non_speech_text(self):
-        for t in ("", "âª âª", "[Music]", "...", "(applause)"):
+        for t in ("", "\u266a \u266a", "[Music]", "...", "(applause)"):
             self.assertTrue(cb._non_speech_text(t), t)
         self.assertFalse(cb._non_speech_text("Where are you going?"))
 
@@ -279,8 +279,10 @@ class FakeLocal:
     """Simple local fallback that pretends to detect French with high confidence."""
 
     def detect_language(self, audio, **kwargs):
-        # Return the same tuple format that CloudWhisper.detect_language expects.
-        return ("fr", 0.94, {"fr": 0.94})
+        return ("fr", 0.94, [("fr", 0.94)])
+
+    def transcribe(self, audio, language=None, **kwargs):
+        return [mock.Mock(text="bonjour")], None
 
 
 class LocalFallbackTests(unittest.TestCase):
