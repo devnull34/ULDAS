@@ -263,16 +263,26 @@ class MKVLanguageDetector:
         finally:
             stop.set()
 
+    def _load_local_fallback(self, cpu_threads):
+        orig = self.config.device
+        self.config.device = "auto"
+        try:
+            dev = self._determine_device()
+            ct = self._determine_compute_type(dev)
+        finally:
+            self.config.device = orig
+        return self._load_whisper(dev, ct, cpu_threads)
+
     def _load_whisper(self, device, compute_type, cpu_threads):
         if device == "cloud":
             fb = effective_cloud_fallback(self.config)
-            loader = (lambda: self._load_whisper("auto", compute_type, cpu_threads)) if fb == "local" else None
+            loader = (lambda: self._load_local_fallback(cpu_threads)) if fb == "local" else None
             try:
                 model = CloudWhisper(self.config, ffmpeg=find_executable("ffmpeg"), local_loader=loader)
             except Exception as exc:
                 if fb == "local":
-                    logger.warning("Cloud Whisper init failed (%s) – falling back to local (auto)", exc)
-                    return self._load_whisper("auto", compute_type, cpu_threads)
+                    logger.warning("Cloud Whisper init failed (%s) – falling back to local", exc)
+                    return self._load_local_fallback(cpu_threads)
                 raise
             msg = f"Whisper language ID via {model.description}"
             if self.config.show_details:
