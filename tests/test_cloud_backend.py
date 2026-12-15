@@ -20,11 +20,16 @@ from uldas import cloud_backend as cb  # noqa: E402
 
 
 def _config(tmp, **kw):
-    base = dict(show_details=False, cloud_arbiter_below=0.75,
-                cloud_max_opinions=2, cloud_max_rpm_wait_s=0,
-                cloud_audio_bitrate="24k", cloud_budget={},
-                cloud_budget_path=os.path.join(tmp, "budget.json"),
-                cloud_cache_path=os.path.join(tmp, "cache.sqlite"))
+    base = dict(
+        show_details=False,
+        cloud_arbiter_below=0.75,
+        cloud_max_opinions=2,
+        cloud_max_rpm_wait_s=0,
+        cloud_audio_bitrate="24k",
+        cloud_budget={},
+        cloud_budget_path=os.path.join(tmp, "budget.json"),
+        cloud_cache_path=os.path.join(tmp, "cache.sqlite"),
+    )
     base.update(kw)
     return SimpleNamespace(**base)
 
@@ -64,8 +69,7 @@ class CloudWhisperTests(unittest.TestCase):
         self.enc.stop()
 
     def _model(self, providers, **kw):
-        return cb.CloudWhisper(_config(self.tmp, **kw), ffmpeg="ffmpeg",
-                               providers=providers)
+        return cb.CloudWhisper(_config(self.tmp, **kw), ffmpeg="ffmpeg", providers=providers)
 
     def test_confident_first_provider_stops_cascade(self):
         a = FakeProvider("groq", [_speech("de", 0.95)])
@@ -85,12 +89,12 @@ class CloudWhisperTests(unittest.TestCase):
         self.assertEqual((a.calls, b.calls), (1, 1))
 
     def test_transcribe_reuses_detect_result_without_new_call(self):
-        a = FakeProvider("groq", [_speech("fr", 0.97, "bonjour à tous")])
+        a = FakeProvider("groq", [_speech("fr", 0.97, "bonjour Ã  tous")])
         m = self._model([a])
         audio = _audio()
         m.detect_language(audio=audio)
         segs, info = m.transcribe(audio, language="fr")
-        self.assertEqual([s.text for s in segs], ["bonjour à tous"])
+        self.assertEqual([s.text for s in segs], ["bonjour Ã  tous"])
         self.assertEqual(info.language, "fr")
         self.assertEqual(a.calls, 1)
 
@@ -130,8 +134,9 @@ class CloudWhisperTests(unittest.TestCase):
         self.assertTrue(m.exhausted())
 
     def test_budget_caps_and_min_billing(self):
-        budget = {"groq": {"rpd": 2, "rpm": 0, "audio_s_hour": 0,
-                           "audio_s_day": 0, "min_bill_s": 10}}
+        budget = {
+            "groq": {"rpd": 2, "rpm": 0, "audio_s_hour": 0, "audio_s_day": 0, "min_bill_s": 10}
+        }
         a = FakeProvider("groq", [_speech("en", 0.95)])
         m = self._model([a], cloud_budget=budget)
         m.detect_language(audio=_audio(1, seconds=4))
@@ -139,7 +144,7 @@ class CloudWhisperTests(unittest.TestCase):
         with open(os.path.join(self.tmp, "budget.json")) as fh:
             data = json.load(fh)
         self.assertEqual(data["groq"]["requests"], 2)
-        self.assertEqual(data["groq"]["audio_s"], 20.0)   # 2 × 10 s minimum
+        self.assertEqual(data["groq"]["audio_s"], 20.0)  # 2 Ã 10 s minimum
         with self.assertRaises(cb.CloudDeferred):
             m.detect_language(audio=_audio(3, seconds=4))
 
@@ -155,6 +160,7 @@ class CloudWhisperTests(unittest.TestCase):
         class Off(FakeProvider):
             def available(self):
                 return False
+
         with self.assertRaises(RuntimeError):
             self._model([Off("groq", [_speech("en", 1)])])
 
@@ -169,7 +175,7 @@ class ParsingTests(unittest.TestCase):
         self.assertIsNone(cb.to_whisper_code("none"))
 
     def test_non_speech_text(self):
-        for t in ("", "♪ ♪", "[Music]", "...", "(applause)"):
+        for t in ("", "âª âª", "[Music]", "...", "(applause)"):
             self.assertTrue(cb._non_speech_text(t), t)
         self.assertFalse(cb._non_speech_text("Where are you going?"))
 
@@ -182,32 +188,39 @@ class ParsingTests(unittest.TestCase):
         return r
 
     def test_groq_verbose_json_parsing(self):
-        body = {"language": "german",
-                "text": "Wir müssen jetzt sofort nach Hause gehen, es wird dunkel.",
-                "segments": [{"start": 0, "end": 5, "avg_logprob": -0.1,
-                              "no_speech_prob": 0.01}]}
-        with mock.patch.dict(os.environ, {"GROQ_API_KEY": "x"}), \
-                mock.patch.object(cb.requests, "post", return_value=self._resp(body=body)):
+        body = {
+            "language": "german",
+            "text": "Wir mÃ¼ssen jetzt sofort nach Hause gehen, es wird dunkel.",
+            "segments": [
+                {"start": 0, "end": 5, "avg_logprob": -0.1, "no_speech_prob": 0.01}
+            ],
+        }
+        with mock.patch.dict(os.environ, {"GROQ_API_KEY": "x"}), mock.patch.object(
+            cb.requests, "post", return_value=self._resp(body=body)
+        ):
             res = cb.GroqProvider("whisper-large-v3-turbo", 5).call(b"x", 5)
         self.assertEqual(res["language"], "de")
         self.assertGreater(res["probs"]["de"], 0.9)
 
     def test_groq_music_maps_to_non_speech(self):
-        body = {"language": "english", "text": "♪",
-                "segments": [{"start": 0, "end": 5, "avg_logprob": -1.2,
-                              "no_speech_prob": 0.9}]}
-        with mock.patch.dict(os.environ, {"GROQ_API_KEY": "x"}), \
-                mock.patch.object(cb.requests, "post", return_value=self._resp(body=body)):
+        body = {"language": "english", "text": "âª", "segments": [{"start": 0, "end": 5, "avg_logprob": -1.2, "no_speech_prob": 0.9}]}
+        with mock.patch.dict(os.environ, {"GROQ_API_KEY": "x"}), mock.patch.object(
+            cb.requests, "post", return_value=self._resp(body=body)
+        ):
             res = cb.GroqProvider("m", 5).call(b"x", 5)
         self.assertEqual(res["language"], cb.NON_SPEECH)
 
     def test_cloudflare_parsing(self):
-        body = {"result": {"text": "¿Dónde está el hotel que reservamos ayer por la tarde?",
-                           "transcription_info": {"language": "es",
-                                                  "language_probability": 0.88}}}
+        body = {
+            "result": {
+                "text": "Â¿DÃ³nde estÃ¡ el hotel que reservamos ayer por la tarde?",
+                "transcription_info": {"language": "es", "language_probability": 0.88},
+            }
+        }
         env = {"CLOUDFLARE_API_TOKEN": "x", "CLOUDFLARE_ACCOUNT_ID": "y"}
-        with mock.patch.dict(os.environ, env), \
-                mock.patch.object(cb.requests, "post", return_value=self._resp(body=body)):
+        with mock.patch.dict(os.environ, env), mock.patch.object(
+            cb.requests, "post", return_value=self._resp(body=body)
+        ):
             res = cb.CloudflareProvider("@cf/openai/whisper-large-v3-turbo", 5).call(b"x", 5)
         self.assertEqual(res["language"], "es")
         self.assertGreaterEqual(res["probs"]["es"], 0.88)
@@ -215,8 +228,9 @@ class ParsingTests(unittest.TestCase):
     def test_gemini_singing_is_non_speech(self):
         out = {"language": "en", "kind": "singing", "confidence": 0.8}
         body = {"candidates": [{"content": {"parts": [{"text": json.dumps(out)}]}}]}
-        with mock.patch.dict(os.environ, {"GEMINI_API_KEY": "x"}), \
-                mock.patch.object(cb.requests, "post", return_value=self._resp(body=body)):
+        with mock.patch.dict(os.environ, {"GEMINI_API_KEY": "x"}), mock.patch.object(
+            cb.requests, "post", return_value=self._resp(body=body)
+        ):
             res = cb.GeminiProvider("gemini-3.5-flash-lite", 5).call(b"x", 5)
         self.assertEqual(res["language"], cb.NON_SPEECH)
 
@@ -232,7 +246,8 @@ class ParsingTests(unittest.TestCase):
 
     def test_text_crosscheck_disagreement_caps_confidence(self):
         probs = cb._combine_with_text(
-            "en", 0.95, "Das ist ein ganz normaler deutscher Satz über das Wetter heute.")
+            "en", 0.95, "Das ist ein ganz normaler deutscher Satz Ã¼ber das Wetter heute."
+        )
         self.assertLessEqual(probs["en"], 0.5)
         self.assertIn("de", probs)
 
@@ -240,19 +255,59 @@ class ParsingTests(unittest.TestCase):
 class DeferredTrackingTests(unittest.TestCase):
     def test_deferred_files_json_roundtrip(self):
         from uldas.tracking import ProcessingTracker
+
         tmp = tempfile.mkdtemp()
-        ProcessingTracker.save_deferred_files_json(tmp, [
-            {"original_file": "/m/a.mkv", "deferred_tracks": [0]},
-            {"original_file": "/m/b.mkv", "deferred_tracks": []},
-        ])
+        ProcessingTracker.save_deferred_files_json(
+            tmp,
+            [
+                {"original_file": "/m/a.mkv", "deferred_tracks": [0]},
+                {"original_file": "/m/b.mkv", "deferred_tracks": []},
+            ],
+        )
         with open(os.path.join(tmp, "deferred_files.json")) as fh:
             data = json.load(fh)
         self.assertEqual(list(data), ["/m/a.mkv"])
-        ProcessingTracker.save_deferred_files_json(tmp, [
-            {"original_file": "/m/a.mkv", "deferred_tracks": []}])
+        ProcessingTracker.save_deferred_files_json(
+            tmp, [{"original_file": "/m/a.mkv", "deferred_tracks": []}]
+        )
         with open(os.path.join(tmp, "deferred_files.json")) as fh:
             data = json.load(fh)
         self.assertEqual(data, {})
+
+
+class FakeLocal:
+    """Simple local fallback that pretends to detect French with high confidence."""
+
+    def detect_language(self, audio, **kwargs):
+        # Return the same tuple format that CloudWhisper.detect_language expects.
+        return ("fr", 0.94, {"fr": 0.94})
+
+
+class LocalFallbackTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.enc = mock.patch.object(cb, "encode_audio", return_value=b"OggS")
+        self.enc.start()
+
+    def tearDown(self):
+        self.enc.stop()
+
+    def test_local_fallback_when_cloud_fails(self):
+        # Provider that always raises an error, forcing fallback.
+        failing_provider = FakeProvider("groq", [RuntimeError("cloud failure")])
+        cfg = _config(self.tmp, cloud_fallback="local")
+        model = cb.CloudWhisper(
+            cfg,
+            ffmpeg="ffmpeg",
+            providers=[failing_provider],
+            local_loader=lambda: FakeLocal(),
+        )
+        # Should not be exhausted because fallback succeeds.
+        result = model.detect_language(audio=_audio())
+        self.assertFalse(model.exhausted())
+        self.assertEqual(result[0], "fr")
+        self.assertAlmostEqual(result[1], 0.94, places=2)
+        self.assertEqual(model.stats.get("local_fallbacks", 0), 1)
 
 
 if __name__ == "__main__":

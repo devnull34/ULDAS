@@ -2,7 +2,7 @@ name: Docker image (Intel OpenVINO)
 
 on:
   push:
-    branches: [main, openvino-intel-gpu]
+    branches: [main, openvino-intel-gpu, cloud-lid-backend]
     tags: ["v*"]
   workflow_dispatch:
 

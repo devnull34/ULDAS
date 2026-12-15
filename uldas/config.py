@@ -81,7 +81,7 @@ class Config:
         # ── Cloud backend (device: cloud) ────────────────────────────────
         # API keys are read from the environment only, never from here.
         self.cloud_providers: list[str] = ["groq", "cloudflare", "gemini"]
-        self.cloud_fallback: str = "defer"        # defer | kia
+        self.cloud_fallback: str = "defer"        # defer | kia | local
         self.cloud_kia_url: str = ""
         self.cloud_groq_model: str = "whisper-large-v3-turbo"
         self.cloud_cloudflare_model: str = "@cf/openai/whisper-large-v3-turbo"

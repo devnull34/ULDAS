@@ -552,7 +552,8 @@ class CloudWhisper:
     max_full_track_windows = 3
 
     def __init__(self, config, ffmpeg: Optional[str] = None,
-                 providers: Optional[List[_Provider]] = None):
+                 providers: Optional[List[_Provider]] = None,
+                 local_loader=None):
         self.config = config
         self.ffmpeg = ffmpeg or "ffmpeg"
         self.bitrate = str(getattr(config, "cloud_audio_bitrate", "24k"))
@@ -569,7 +570,10 @@ class CloudWhisper:
         self._disabled: set = set()
         self._texts: Dict[str, dict] = {}
         self._deferred = False
-        self.stats = {"calls": 0, "cache_hits": 0, "deferred": 0}
+        self._local_loader = local_loader
+        self._local_model = None
+        self._local_lock = threading.Lock()
+        self.stats = {"calls": 0, "cache_hits": 0, "deferred": 0, "local_fallbacks": 0}
         if not any(p.available() for p in self.providers):
             raise RuntimeError(
                 "device: cloud but no provider has credentials "
@@ -611,6 +615,8 @@ class CloudWhisper:
     # ── state ────────────────────────────────────────────────────────────
     def exhausted(self) -> bool:
         """True when no provider can take even a 10 s window right now."""
+        if self._local_loader is not None and str(getattr(self.config, "cloud_fallback", "defer")).lower() == "local":
+            return False
         for p in self.providers:
             if p.name in self._disabled or not p.available():
                 continue
@@ -697,6 +703,9 @@ class CloudWhisper:
             if top >= self.arbiter_below or len(opinions) >= self.max_opinions:
                 break
         if not opinions:
+            if (self._local_loader is not None
+                    and str(getattr(self.config, "cloud_fallback", "defer")).lower() == "local"):
+                return self._identify_local(audio, digest)
             self._deferred = True
             self.stats["deferred"] += 1
             raise CloudDeferred("no cloud provider available (quota, cooldown "
@@ -713,6 +722,19 @@ class CloudWhisper:
         if len(self._texts) > 256:
             self._texts.pop(next(iter(self._texts)))
         return out
+
+    def _identify_local(self, audio: np.ndarray, digest: str) -> dict:
+        with self._local_lock:
+            if self._local_model is None:
+                logger.warning("cloud unavailable; using local fallback")
+                self._local_model = self._local_loader()
+        lang, prob, all_probs = self._local_model.detect_language(audio=audio)
+        probs = dict(all_probs) if all_probs else {lang: float(prob)}
+        segs, _ = self._local_model.transcribe(audio, language=lang)
+        text = " ".join(getattr(s, "text", "") for s in segs).strip()
+        self.stats["local_fallbacks"] += 1
+        self._texts[digest] = {"language": lang, "probs": probs, "text": text, "providers": ["local"]}
+        return self._texts[digest]
 
     # ── Whisper-model interface ──────────────────────────────────────────
     def detect_language(self, audio: Optional[np.ndarray] = None, features=None, **_):

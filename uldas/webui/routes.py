@@ -337,8 +337,8 @@ CONFIG_OPTIONS = [
         "type": "select",
         "default": "defer",
         "label": "Cloud Fallback",
-        "description": "device: cloud only. When every provider is out of quota or unreachable: 'defer' leaves the track for the next run; 'kia' also tries the subgen /detect-language endpoint at Cloud KIA URL. Never falls back to a local model.",
-        "options": ["defer", "kia"],
+        "description": "device: cloud only. When every provider is out of quota or unreachable: 'defer' leaves the track for the next run; 'kia' tries the subgen /detect-language endpoint at Cloud KIA URL; 'local' falls back to local Whisper (OpenVINO /dev/dri GPU or CPU).",
+        "options": ["defer", "kia", "local"],
         "advanced": True,
     },
     {

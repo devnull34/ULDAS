@@ -265,9 +265,15 @@ class MKVLanguageDetector:
 
     def _load_whisper(self, device, compute_type, cpu_threads):
         if device == "cloud":
-            # No local inference at all: cloud APIs answer, local CPU only
-            # runs ffmpeg + Silero VAD.  Never falls back to a local model.
-            model = CloudWhisper(self.config, ffmpeg=find_executable("ffmpeg"))
+            fb = str(getattr(self.config, "cloud_fallback", "defer")).lower()
+            loader = (lambda: self._load_whisper("auto", compute_type, cpu_threads)) if fb == "local" else None
+            try:
+                model = CloudWhisper(self.config, ffmpeg=find_executable("ffmpeg"), local_loader=loader)
+            except Exception as exc:
+                if fb == "local":
+                    logger.warning("Cloud Whisper init failed (%s) – falling back to local (auto)", exc)
+                    return self._load_whisper("auto", compute_type, cpu_threads)
+                raise
             msg = f"Whisper language ID via {model.description}"
             if self.config.show_details:
                 logger.info(msg)
